@@ -5,7 +5,7 @@ const shared=location.hostname==='smirnovaden-tech.github.io',api='https://block
 let canEdit=!shared, session='', publishedRev=0, saving=false;
 let setupToken=shared?new URLSearchParams(location.hash.slice(1)).get('setup')||'':'';
 if(setupToken&&!/^[A-Za-z0-9_-]{43}$/.test(setupToken))setupToken='';
-if(setupToken)window.history.replaceState(null,'',location.pathname+location.search);
+if(setupToken){try{window.history.replaceState(null,'',location.pathname+location.search);}catch{}}
 const svgNS='http://www.w3.org/2000/svg', blank=()=>({nodes:[],links:[]}), id=()=>crypto.randomUUID?.()||Math.random().toString(36).slice(2);
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function valid(raw){
@@ -28,7 +28,7 @@ function say(message){$('notice').textContent=message;$('notice').hidden=false;c
 function remember(){if(!canEdit)return;try{localStorage.setItem(KEY,snapshot());}catch(e){$('saved').textContent='Автосохранение недоступно';say('Браузер не сохранил схему. Скачайте копию через «Файл».');}}
 function commit(before){if(before!==snapshot()){undo.push(before);if(undo.length>60)undo.shift();redo=[];remember();}render();}
 function mutate(fn){if(!canEdit)return;const before=snapshot();fn();commit(before);}
-function history(from,to){if(!canEdit||!from.length)return;to.push(snapshot());data=JSON.parse(from.pop());selection=null;branchRoot=null;stop(false);remember();render();}
+function undoStep(from,to){if(!canEdit||!from.length)return;to.push(snapshot());data=JSON.parse(from.pop());selection=null;branchRoot=null;stop(false);remember();render();}
 function setupSVG(){const defs=document.createElementNS(svgNS,'defs');defs.innerHTML='<marker id="tip" markerWidth="10" markerHeight="10" viewBox="0 0 10 10" orient="auto" refX="9" refY="5" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 z" fill="#52726a"/></marker><marker id="tipActive" markerWidth="12" markerHeight="12" viewBox="0 0 10 10" orient="auto" refX="9" refY="5" markerUnits="userSpaceOnUse"><path d="M0 0 L10 5 L0 10 z" fill="#007963"/></marker>';return defs;}
 function geometry(a,b){
  const gap=4,ax=a.x+W/2,ay=a.y+H/2,bx=b.x+W/2,by=b.y+H/2;
@@ -199,7 +199,7 @@ window.addEventListener('pointerup',endPan);window.addEventListener('pointercanc
 view.addEventListener('click',e=>{if(skipPanClick){skipPanClick=false;return;}if(e.target.closest('.node,.hit'))return;if(!connect&&(selection||branchRoot)){selection=null;branchRoot=null;render();}});
 function remove(){if(!canEdit||!selection)return;const s=selection;selection=null;
  mutate(()=>{if(s.kind==='node'){data.nodes=data.nodes.filter(n=>n.id!==s.id);data.links=data.links.filter(l=>l.a!==s.id&&l.b!==s.id);}else data.links=data.links.filter(l=>l.id!==s.id);});}
-$('remove').onclick=remove;$('undo').onclick=()=>history(undo,redo);$('redo').onclick=()=>history(redo,undo);
+$('remove').onclick=remove;$('undo').onclick=()=>undoStep(undo,redo);$('redo').onclick=()=>undoStep(redo,undo);
 function palette(){const root=$('palette');if(!root.children.length)colors.forEach(([name,fill,border],i)=>{const b=document.createElement('button');b.type='button';b.title=name;b.setAttribute('aria-label',name);b.style.setProperty('--fill',fill);b.style.setProperty('--border',border);b.onclick=()=>{color=i;palette();};root.append(b);});Array.from(root.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===color)));}
 function openEditor(key=null){
  if(!canEdit)return;
@@ -291,8 +291,8 @@ $('png').onclick=()=>{
 document.addEventListener('keydown',e=>{
  if($('editing').open||$('signing').open||e.target.matches('input,textarea'))return;
  if(e.key==='Escape'){menu(false);if(connect)stop();else{selection=null;branchRoot=null;render();}return;}
- if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?history(redo,undo):history(undo,redo);}
- if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();history(redo,undo);}
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?undoStep(redo,undo):undoStep(undo,redo);}
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();undoStep(redo,undo);}
  if(e.key==='Delete'&&selection){e.preventDefault();remove();}
 });
 async function apiCall(path, method='GET', body, token=session){
