@@ -297,38 +297,52 @@ document.addEventListener('keydown',e=>{
 });
 async function apiCall(path, method='GET', body, token=session){
  const headers={};
- if(body!==undefined)headers['Content-Type']='application/json';
+ // Password requests are ordinary origin-checked POSTs and need no extra preflight.
+ if(body!==undefined)headers['Content-Type']=path==='/login'||path==='/setup'?'text/plain;charset=UTF-8':'application/json';
  if(token)headers.Authorization='Bearer '+token;
- const r=await fetch(api+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:AbortSignal.timeout(14000)});
- const result=await r.json();if(!r.ok)throw Object.assign(new Error(result.error||'temporary'),{http:r.status});
- return result;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),16000);
+ try{
+  let r;
+  try {r=await fetch(api+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:controller.signal});}
+  catch(e){throw new Error(e.name==='AbortError'?'timeout':'network');}
+  let result;try{result=await r.json();}catch{throw Object.assign(new Error('server_response'),{http:r.status});}
+  if(!r.ok)throw Object.assign(new Error(result.error||'temporary'),{http:r.status});
+  return result;
+ }finally{clearTimeout(timeout);}
 }
+function sameDiagram(a,b){try{return JSON.stringify(valid(a))===JSON.stringify(valid(b));}catch{return false;}}
 function resetBoard(diagram){
  data=valid(diagram);undo=[];redo=[];selection=null;branchRoot=null;stop(false);render();fit();
 }
 async function loadPublished(){
- const fresh=await apiCall('/board','GET',undefined,'');
+ let fresh;
+ try{fresh=await apiCall('/board','GET',undefined,'');}catch(e){
+  if(e.message!=='network'&&e.message!=='timeout'&&e.message!=='temporary')throw e;
+  fresh=await apiCall('/board','GET',undefined,'');
+ }
  publishedRev=fresh.revision;return fresh.diagram;
 }
 function showSign(){
  const setup=!!setupToken;
  $('signTitle').textContent=setup?'Настроить пароль редактора':'Вход для правок';
  $('signHelp').hidden=!setup;$('signError').hidden=true;$('password').value='';
- $('password').autocomplete=setup?'new-password':'current-password';
+ $('password').autocomplete=setup?'new-password':'current-password';$('showPassword').checked=false;$('password').type='password';
  $('submitSign').textContent=setup?'Установить пароль':'Войти';
  if(!$('signing').open)$('signing').showModal();$('password').focus();
 }
-$('loginButton').onclick=showSign;$('cancelSign').onclick=()=>$('signing').close();
+$('loginButton').onclick=showSign;$('cancelSign').onclick=()=>$('signing').close();$('showPassword').onchange=()=>$('password').type=$('showPassword').checked?'text':'password';
 $('signForm').onsubmit=async e=>{
  e.preventDefault();if($('submitSign').disabled)return;$('submitSign').disabled=true;$('signError').hidden=true;
  const password=$('password').value;
  try{
-  const fresh=await loadPublished();
   const response=await apiCall(setupToken?'/setup':'/login','POST',setupToken?{token:setupToken,password}:{password},'');
   session=response.token;setupToken='';canEdit=true;
+  let fresh=blank();
+  try{fresh=await loadPublished();}catch{publishedRev=null;}
+
   $('signing').close();resetBoard(readDraft()??fresh);say('Правки сохраняются как черновик. Для общего просмотра нажмите «Опубликовать».');
  }catch(e){
-  const messages={password:'Пароль не подошёл.',not_configured:'Владелец ещё не установил пароль.',setup:'Ссылка уже использована или устарела.',rate:'Много попыток. Попробуйте через 15 минут.',input:'Пароль должен содержать от 12 до 128 символов.'};
+  const messages={network:'Браузер не смог связаться с сервером. Это не ошибка пароля.',timeout:'Сервер не ответил вовремя. Попробуйте ещё раз.',server_response:'Сервер вернул неожиданный ответ. Попробуйте обновить страницу.',password:'Пароль не подошёл.',not_configured:'Владелец ещё не установил пароль.',setup:'Ссылка уже использована или устарела.',rate:'Много попыток. Попробуйте через 15 минут.',input:'Пароль должен содержать от 12 до 128 символов.'};
   $('signError').textContent=messages[e.message]||'Не удалось подключиться. Попробуйте ещё раз.';$('signError').hidden=false;
  }finally{$('password').value='';$('submitSign').disabled=false;}
 };
@@ -341,9 +355,11 @@ $('logoutButton').onclick=endSession;
 $('publishButton').onclick=async()=>{
  if(!canEdit||saving)return;
  if(!confirm(data.nodes.length?'Опубликовать схему? Её увидит любой, у кого есть ссылка.':'Опубликовать пустую доску вместо текущей схемы?'))return;
- const draft=JSON.parse(snapshot()),revision=publishedRev;
+ const draft=JSON.parse(snapshot());
  saving=true;render();
  try{
+  if(publishedRev===null)await loadPublished();
+  const revision=publishedRev;
   const r=await apiCall('/board','PUT',{revision,diagram:draft});
   publishedRev=r.revision;say('Схема опубликована.');
  }catch(e){
@@ -352,7 +368,11 @@ $('publishButton').onclick=async()=>{
    try{await loadPublished();say('Другой редактор уже опубликовал изменения. Проверьте общую схему перед повторной публикацией.');}
    catch{say('Схема изменилась. Сохраните копию черновика и войдите заново.');}
   }else if(e.http===400)say('Схема не прошла проверку. Сохраните копию и проверьте блоки.');
-  else say('Схема не опубликована. Черновик сохранён.');
+  else {
+   // The server might have committed successfully before the browser lost the response.
+   try{const live=await loadPublished();if(sameDiagram(live,draft)){say('Схема опубликована.');return;}}catch{}
+   say('Не удалось подтвердить публикацию. Черновик остался в этом браузере.');
+  }
  }finally{saving=false;render();}
 };
 new ResizeObserver(size).observe(view);
