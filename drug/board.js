@@ -1,7 +1,11 @@
 'use strict';
 const $=id=>document.getElementById(id), W=168,H=88, BW=12000,BH=9000, KEY='blocks-board-friend-v1';
 const colors=[['Мятный','#dff6ee','#75ab9c'],['Сиреневый','#ebeafa','#9894cf'],['Песочный','#fff0d6','#bc985d'],['Голубой','#e4f2ff','#84a8c6'],['Белый','#ffffff','#a6b8b2']];
-const canEdit=true;
+const shared=location.hostname==='smirnovaden-tech.github.io',api='https://blocks-friend-sync.smirnovaden.workers.dev';
+let canEdit=!shared, session='', publishedRev=0, saving=false;
+let setupToken=shared?new URLSearchParams(location.hash.slice(1)).get('setup')||'':'';
+if(setupToken&&!/^[A-Za-z0-9_-]{43}$/.test(setupToken))setupToken='';
+if(setupToken){try{window.history.replaceState(null,'',location.pathname+location.search);}catch{}}
 const svgNS='http://www.w3.org/2000/svg', blank=()=>({nodes:[],links:[]}), id=()=>crypto.randomUUID?.()||Math.random().toString(36).slice(2);
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function valid(raw){
@@ -18,10 +22,10 @@ function valid(raw){
 }
 let data=blank(),undo=[],redo=[],selection=null,connect=false,source=null,scale=1,viewX=0,viewY=0,pan=null,branchRoot=null,skipPanClick=false,editing=null,color=0,drag=null,dragFrame=0,lastTap=null,noticeTimer;
 function readDraft(){try{const s=localStorage.getItem(KEY);return s?valid(JSON.parse(s)):null;}catch(e){$('saved').textContent='Автосохранение недоступно';return null;}}
-data=readDraft()??blank();
+if(!shared)data=readDraft()??blank();
 const node=key=>data.nodes.find(n=>n.id===key), snapshot=()=>JSON.stringify(data);
 function say(message){$('notice').textContent=message;$('notice').hidden=false;clearTimeout(noticeTimer);noticeTimer=setTimeout(()=>$('notice').hidden=true,3600);}
-function remember(){if(!canEdit)return false;try{localStorage.setItem(KEY,snapshot());return true;}catch(e){$('saved').textContent='Автосохранение недоступно';say('Браузер не сохранил схему. Скачайте копию через «Файл».');return false;}}
+function remember(){if(!canEdit)return;try{localStorage.setItem(KEY,snapshot());}catch(e){$('saved').textContent='Автосохранение недоступно';say('Браузер не сохранил схему. Скачайте копию через «Файл».');}}
 function commit(before){if(before!==snapshot()){undo.push(before);if(undo.length>60)undo.shift();redo=[];remember();}render();}
 function mutate(fn){if(!canEdit)return;const before=snapshot();fn();commit(before);}
 function undoStep(from,to){if(!canEdit||!from.length)return;to.push(snapshot());data=JSON.parse(from.pop());selection=null;branchRoot=null;stop(false);remember();render();}
@@ -122,7 +126,17 @@ function render(){
  $('modeText').textContent=source?'Выберите, куда ведёт стрелка':'Выберите, откуда ведёт стрелка';
  $('selection').hidden=!selection||connect;$('edit').hidden=selection?.kind!=='node';$('fromHere').hidden=selection?.kind!=='node'||data.nodes.length<2;
  $('remove').textContent=selection?.kind==='edge'?'Удалить стрелку':'Удалить';
-$('png').disabled=!data.nodes.length;$('clear').disabled=!data.nodes.length;$('backup').disabled=!data.nodes.length;size();
+ if(shared){
+  $('accountPanel').hidden=false;document.querySelector('.tools').hidden=!canEdit;
+  for(const name of ['add','link','undo','redo','start','demo','load','clear'])$(name).hidden=!canEdit;
+  $('loginButton').hidden=canEdit;$('loginButton').textContent=setupToken?'Настроить пароль':'Войти для правок';
+  $('logoutButton').hidden=$('publishButton').hidden=!canEdit;
+  $('publishButton').disabled=saving;
+  $('emptyTitle').textContent=canEdit?'Начните с первого блока':'Схема ещё не опубликована';
+  $('emptyDetails').textContent=canEdit?'Напишите текст, добавьте второй блок и соедините их стрелкой.':'Когда редактор опубликует схему, она появится здесь.';
+  $('saved').textContent=canEdit?'Черновик в этом браузере':'Режим просмотра';
+ }
+ $('png').disabled=!data.nodes.length;$('clear').disabled=!data.nodes.length;$('backup').disabled=!data.nodes.length;size();
 }
 function moveDragged(d){
  const n=node(d.id);if(!n)return;
@@ -275,13 +289,102 @@ $('png').onclick=()=>{
  }catch(e){say('Не удалось скачать PNG');}
 };
 document.addEventListener('keydown',e=>{
- if($('editing').open||e.target.matches('input,textarea'))return;
+ if($('editing').open||$('signing').open||e.target.matches('input,textarea'))return;
  if(e.key==='Escape'){menu(false);if(connect)stop();else{selection=null;branchRoot=null;render();}return;}
  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='z'){e.preventDefault();e.shiftKey?undoStep(redo,undo):undoStep(undo,redo);}
  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();undoStep(redo,undo);}
  if(e.key==='Delete'&&selection){e.preventDefault();remove();}
 });
-
-$('saveLocal').onclick=()=>{if(remember())say('Схема сохранена в этом браузере.');};
+async function apiCall(path, method='GET', body, token=session){
+ const headers={};
+ // Password requests are ordinary origin-checked POSTs and need no extra preflight.
+ if(body!==undefined)headers['Content-Type']=path==='/login'||path==='/setup'?'text/plain;charset=UTF-8':'application/json';
+ if(token)headers.Authorization='Bearer '+token;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),16000);
+ try{
+  let r;
+  try {r=await fetch(api+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:controller.signal});}
+  catch(e){throw new Error(e.name==='AbortError'?'timeout':'network');}
+  let result;try{result=await r.json();}catch{throw Object.assign(new Error('server_response'),{http:r.status});}
+  if(!r.ok)throw Object.assign(new Error(result.error||'temporary'),{http:r.status});
+  return result;
+ }finally{clearTimeout(timeout);}
+}
+function sameDiagram(a,b){try{return JSON.stringify(valid(a))===JSON.stringify(valid(b));}catch{return false;}}
+function resetBoard(diagram){
+ data=valid(diagram);undo=[];redo=[];selection=null;branchRoot=null;stop(false);render();fit();
+}
+async function loadPublished(){
+ let fresh;
+ try{fresh=await apiCall('/board','GET',undefined,'');}catch(e){
+  if(e.message!=='network'&&e.message!=='timeout'&&e.message!=='temporary')throw e;
+  fresh=await apiCall('/board','GET',undefined,'');
+ }
+ publishedRev=fresh.revision;return fresh.diagram;
+}
+function showSign(){
+ const setup=!!setupToken;
+ $('signTitle').textContent=setup?'Настроить пароль редактора':'Вход для правок';
+ $('signHelp').hidden=!setup;$('signError').hidden=true;$('password').value='';
+ $('password').autocomplete=setup?'new-password':'current-password';$('showPassword').checked=false;$('password').type='password';
+ $('submitSign').textContent=setup?'Установить пароль':'Войти';
+ if(!$('signing').open)$('signing').showModal();$('password').focus();
+}
+$('loginButton').onclick=showSign;$('cancelSign').onclick=()=>$('signing').close();$('showPassword').onchange=()=>$('password').type=$('showPassword').checked?'text':'password';
+$('signForm').onsubmit=async e=>{
+ e.preventDefault();if($('submitSign').disabled)return;$('submitSign').disabled=true;$('signError').hidden=true;
+ const password=$('password').value;
+ try{
+  const response=await apiCall(setupToken?'/setup':'/login','POST',setupToken?{token:setupToken,password}:{password},'');
+  session=response.token;setupToken='';canEdit=true;
+  let fresh;
+  try{fresh=await loadPublished();}catch{
+   const failedToken=session;session='';canEdit=false;
+   apiCall('/logout','POST',undefined,failedToken).catch(()=>{});
+   throw Error('board_unavailable');
+  }
+  $('signing').close();
+  const draft=readDraft();
+  const useDraft=draft&&!sameDiagram(draft,fresh)&&confirm('Открыть черновик из этого браузера вместо последней общей версии?');
+  resetBoard(useDraft?draft:fresh);
+  say('Нажмите «Сохранить», чтобы открыть изменения на другом устройстве и показать их по ссылке.');
+ }catch(e){
+  const messages={board_unavailable:'Не удалось получить общую схему с сервера. Черновик не изменился. Откройте страницу ещё раз.',network:'Браузер не смог связаться с сервером. Это не ошибка пароля.',timeout:'Сервер не ответил вовремя. Попробуйте ещё раз.',server_response:'Сервер вернул неожиданный ответ. Попробуйте обновить страницу.',password:'Пароль не подошёл.',not_configured:'Владелец ещё не установил пароль.',setup:'Ссылка уже использована или устарела.',rate:'Много попыток. Попробуйте через 15 минут.',input:'Пароль должен содержать от 16 до 128 символов.'};
+  $('signError').textContent=messages[e.message]||'Не удалось подключиться. Попробуйте ещё раз.';$('signError').hidden=false;
+ }finally{$('password').value='';$('submitSign').disabled=false;}
+};
+async function endSession(){
+ const savedToken=session;session='';canEdit=false;resetBoard(blank());
+ if(savedToken)apiCall('/logout','POST',undefined,savedToken).catch(()=>{});
+ try{const fresh=await loadPublished();if(!canEdit)resetBoard(fresh);}catch{say('Не удалось загрузить опубликованную схему.');}
+}
+$('logoutButton').onclick=endSession;
+$('publishButton').onclick=async()=>{
+ if(!canEdit||saving)return;
+ if(!confirm(data.nodes.length?'Сохранить общую схему? Её увидит любой, у кого есть ссылка.':'Сохранить пустую доску вместо текущей общей схемы?'))return;
+ const draft=JSON.parse(snapshot());
+ saving=true;render();
+ try{
+  if(publishedRev===null){say('Войдите заново, чтобы увидеть последнюю общую версию. Черновик остался в браузере.');return;}
+  const revision=publishedRev;
+  const r=await apiCall('/board','PUT',{revision,diagram:draft});
+  publishedRev=r.revision;say('Схема сохранена.');
+ }catch(e){
+  if(e.http===401){await endSession();say('Время входа вышло. Черновик сохранён, войдите снова.');}
+  else if(e.http===409){
+   publishedRev=null;say('Другой редактор изменил общую схему. Черновик сохранён. Выйдите и войдите, чтобы сначала увидеть новую версию.');
+  }else if(e.http===400)say('Схема не прошла проверку. Сохраните копию и проверьте блоки.');
+  else {
+   // The server might have committed successfully before the browser lost the response.
+   try{const live=await apiCall('/board','GET',undefined,'');if(sameDiagram(live.diagram,draft)){publishedRev=live.revision;say('Схема сохранена.');return;}}catch{}
+   say('Не удалось подтвердить сохранение. Черновик остался в этом браузере.');
+  }
+ }finally{saving=false;render();}
+};
 new ResizeObserver(size).observe(view);
 render();if(data.nodes.length)fit();
+if(shared){
+ const opening=!!setupToken;
+ loadPublished().then(fresh=>{if(!canEdit)resetBoard(fresh);}).catch(()=>{if(!canEdit)say('Не удалось загрузить опубликованную схему.');});
+ if(opening)showSign();
+}
