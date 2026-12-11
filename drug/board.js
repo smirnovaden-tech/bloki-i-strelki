@@ -1,11 +1,9 @@
 'use strict';
 const $=id=>document.getElementById(id), W=168,H=88, BW=12000,BH=9000, KEY='blocks-board-friend-v1';
 const colors=[['Мятный','#dff6ee','#75ab9c'],['Сиреневый','#ebeafa','#9894cf'],['Песочный','#fff0d6','#bc985d'],['Голубой','#e4f2ff','#84a8c6'],['Белый','#ffffff','#a6b8b2']];
-const shared=location.hostname==='smirnovaden-tech.github.io',api='https://blocks-friend-sync.smirnovaden.workers.dev';
-let canEdit=!shared, session='', publishedRev=0, saving=false;
-let setupToken=shared?new URLSearchParams(location.hash.slice(1)).get('setup')||'':'';
-if(setupToken&&!/^[A-Za-z0-9_-]{43}$/.test(setupToken))setupToken='';
-if(setupToken){try{window.history.replaceState(null,'',location.pathname+location.search);}catch{}}
+const shared=location.hostname==='smirnovaden-tech.github.io' && location.pathname.startsWith('/bloki-i-strelki/drug/');
+const repoAPI='https://api.github.com/repos/smirnovaden-tech/bloki-i-strelki-2/contents/';
+let canEdit=!shared, session='', publishedSha=null, saving=false, authConfig=undefined;
 const svgNS='http://www.w3.org/2000/svg', blank=()=>({nodes:[],links:[]}), id=()=>crypto.randomUUID?.()||Math.random().toString(36).slice(2);
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function valid(raw){
@@ -129,7 +127,7 @@ function render(){
  if(shared){
   $('accountPanel').hidden=false;document.querySelector('.tools').hidden=!canEdit;
   for(const name of ['add','link','undo','redo','start','demo','load','clear'])$(name).hidden=!canEdit;
-  $('loginButton').hidden=canEdit;$('loginButton').textContent=setupToken?'Настроить пароль':'Войти для правок';
+  $('loginButton').hidden=canEdit;$('loginButton').textContent=authConfig===null?'Настроить пароль':'Войти для правок';
   $('logoutButton').hidden=$('publishButton').hidden=!canEdit;
   $('publishButton').disabled=saving;
   $('emptyTitle').textContent=canEdit?'Начните с первого блока':'Схема ещё не опубликована';
@@ -295,96 +293,134 @@ document.addEventListener('keydown',e=>{
  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='y'){e.preventDefault();undoStep(redo,undo);}
  if(e.key==='Delete'&&selection){e.preventDefault();remove();}
 });
-async function apiCall(path, method='GET', body, token=session){
- const headers={};
- // Password requests are ordinary origin-checked POSTs and need no extra preflight.
- if(body!==undefined)headers['Content-Type']=path==='/login'||path==='/setup'?'text/plain;charset=UTF-8':'application/json';
- if(token)headers.Authorization='Bearer '+token;
- const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),16000);
+// Public files are served by GitHub Pages; writes use the GitHub Contents API.
+const enc=new TextEncoder(), dec=new TextDecoder('utf-8',{fatal:true});
+const b64=bytes=>btoa(Array.from(bytes,b=>String.fromCharCode(b)).join(''));
+const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+const rand=n=>crypto.getRandomValues(new Uint8Array(n));
+async function keyFor(password,salt){
+ const key=await crypto.subtle.importKey('raw',enc.encode(password),'PBKDF2',false,['deriveKey']);
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},key,{name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+}
+async function sealToken(token,password){
+ const salt=rand(16),iv=rand(12),key=await keyFor(password,salt);
+ const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,enc.encode(token)));
+ return {version:1,salt:b64(salt),iv:b64(iv),ct:b64(ct)};
+}
+function checkAuth(o){
+ if(o===null)return null;
+ if(!o||o.version!==1||typeof o.salt!=='string'||typeof o.iv!=='string'||typeof o.ct!=='string'||o.ct.length>1000||un64(o.salt).length!==16||un64(o.iv).length!==12||un64(o.ct).length<17)throw Error('format');
+ return o;
+}
+async function openToken(o,password){
+ checkAuth(o);
+ const key=await keyFor(password,un64(o.salt));
+ try{return dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un64(o.iv)},key,un64(o.ct)));}
+ catch{throw Error('password');}
+}
+async function requestJSON(url,options={}){
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),20000);
  try{
-  let r;
-  try {r=await fetch(api+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',signal:controller.signal});}
-  catch(e){throw new Error(e.name==='AbortError'?'timeout':'network');}
-  let result;try{result=await r.json();}catch{throw Object.assign(new Error('server_response'),{http:r.status});}
-  if(!r.ok)throw Object.assign(new Error(result.error||'temporary'),{http:r.status});
-  return result;
+  let r;try{r=await fetch(url,{...options,signal:controller.signal,cache:'no-store'});}catch(e){throw Error(e.name==='AbortError'?'timeout':'network');}
+  let v;try{v=await r.json();}catch{throw Object.assign(Error('server_response'),{http:r.status});}
+  if(!r.ok)throw Object.assign(Error(r.status===401?'token':r.status===403?'permission':r.status===409||r.status===422?'conflict':r.status===429?'rate':'server_response'),{http:r.status});
+  return v;
  }finally{clearTimeout(timeout);}
+}
+async function staticJSON(file){
+ const entry=await requestJSON(repoAPI+file+'?ref=main&t='+Date.now());
+ if(entry.encoding!=='base64'||typeof entry.content!=='string')throw Error('format');
+ return JSON.parse(dec.decode(un64(entry.content)));
+}
+async function ghGet(file,token){
+ const o=await requestJSON(repoAPI+file+'?ref=main&t='+Date.now(),{headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token}});
+ if(o.encoding!=='base64'||typeof o.sha!=='string'||typeof o.content!=='string')throw Error('format');
+ return {sha:o.sha,value:JSON.parse(dec.decode(un64(o.content)))};
+}
+async function ghPut(file,value,sha,token,message){
+ const r=await requestJSON(repoAPI+file,{method:'PUT',headers:{Accept:'application/vnd.github+json',Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({message,content:b64(enc.encode(JSON.stringify(value,null,2)+'\n')),sha,branch:'main'})});
+ if(typeof r.content?.sha!=='string')throw Error('server_response');
+ return r.content.sha;
 }
 function sameDiagram(a,b){try{return JSON.stringify(valid(a))===JSON.stringify(valid(b));}catch{return false;}}
 function resetBoard(diagram){
  data=valid(diagram);undo=[];redo=[];selection=null;branchRoot=null;stop(false);render();fit();
 }
-async function loadPublished(){
- let fresh;
- try{fresh=await apiCall('/board','GET',undefined,'');}catch(e){
-  if(e.message!=='network'&&e.message!=='timeout'&&e.message!=='temporary')throw e;
-  fresh=await apiCall('/board','GET',undefined,'');
- }
- publishedRev=fresh.revision;return fresh.diagram;
-}
+async function loadPublished(){return valid(await staticJSON('board.json'));}
+async function loadAuth(){authConfig=checkAuth(await staticJSON('auth.json'));render();return authConfig;}
 function showSign(){
- const setup=!!setupToken;
+ const setup=authConfig===null;
  $('signTitle').textContent=setup?'Настроить пароль редактора':'Вход для правок';
- $('signHelp').hidden=!setup;$('signError').hidden=true;$('password').value='';
- $('password').autocomplete=setup?'new-password':'current-password';$('showPassword').checked=false;$('password').type='password';
+ $('signHelp').hidden=!setup;$('keySetup').hidden=!setup;$('githubKey').required=setup;$('githubKey').value='';
+ $('signError').hidden=true;$('password').value='';$('password').autocomplete=setup?'new-password':'current-password';
+ $('showPassword').checked=false;$('password').type='password';
  $('submitSign').textContent=setup?'Установить пароль':'Войти';
  if(!$('signing').open)$('signing').showModal();$('password').focus();
 }
-$('loginButton').onclick=showSign;$('cancelSign').onclick=()=>$('signing').close();$('showPassword').onchange=()=>$('password').type=$('showPassword').checked?'text':'password';
+$('loginButton').onclick=async()=>{
+ if(authConfig===undefined){try{await loadAuth();}catch{say('Не удалось загрузить настройки входа с GitHub Pages.');return;}}
+ showSign();
+};
+$('cancelSign').onclick=()=>$('signing').close();
+$('signing').addEventListener('close',()=>{$('password').value='';$('githubKey').value='';});
+$('showPassword').onchange=()=>$('password').type=$('showPassword').checked?'text':'password';
+$('generatePassword').onclick=()=>{$('password').value=b64(rand(18)).replace(/\+/g,'-').replace(/\//g,'_');$('showPassword').checked=true;$('password').type='text';};
 $('signForm').onsubmit=async e=>{
  e.preventDefault();if($('submitSign').disabled)return;$('submitSign').disabled=true;$('signError').hidden=true;
- const password=$('password').value;
+ const password=$('password').value, setup=authConfig===null;
  try{
-  const response=await apiCall(setupToken?'/setup':'/login','POST',setupToken?{token:setupToken,password}:{password},'');
-  session=response.token;setupToken='';canEdit=true;
-  let fresh;
-  try{fresh=await loadPublished();}catch{
-   const failedToken=session;session='';canEdit=false;
-   apiCall('/logout','POST',undefined,failedToken).catch(()=>{});
-   throw Error('board_unavailable');
+  let token,fresh;
+  if(setup){
+   token=$('githubKey').value.trim();
+   if(!/^github_pat_[A-Za-z0-9_]+$/.test(token))throw Error('key_format');
+   if(password.length<20||password.length>128)throw Error('input');
+   const current=await ghGet('auth.json',token);
+   if(checkAuth(current.value)!==null){authConfig=current.value;throw Error('already_setup');}
+   fresh=await ghGet('board.json',token);valid(fresh.value);
+   const sealed=await sealToken(token,password);
+   await ghPut('auth.json',sealed,current.sha,token,'Настроить защищённый доступ к редактору');
+   authConfig=sealed;
+  }else{
+   if(authConfig===undefined)await loadAuth();
+   if(!authConfig)throw Error('not_configured');
+   token=await openToken(authConfig,password);
+   fresh=await ghGet('board.json',token);valid(fresh.value);
   }
-  $('signing').close();
-  const draft=readDraft();
-  const useDraft=draft&&!sameDiagram(draft,fresh)&&confirm('Открыть черновик из этого браузера вместо последней общей версии?');
-  resetBoard(useDraft?draft:fresh);
-  say('Нажмите «Сохранить», чтобы открыть изменения на другом устройстве и показать их по ссылке.');
+  session=token;publishedSha=fresh.sha;canEdit=true;
+  const draft=readDraft(),live=valid(fresh.value);
+  const restore=draft&&!sameDiagram(draft,live)&&confirm('В этом браузере есть сохранённый черновик. Продолжить работу с ним? Отмена — открыть опубликованную схему.');
+  $('signing').close();resetBoard(restore?draft:live);
+  say('Правки сохраняются в браузере. Для общего просмотра нажмите «Опубликовать».');
  }catch(e){
-  const messages={board_unavailable:'Не удалось получить общую схему с сервера. Черновик не изменился. Откройте страницу ещё раз.',network:'Браузер не смог связаться с сервером. Это не ошибка пароля.',timeout:'Сервер не ответил вовремя. Попробуйте ещё раз.',server_response:'Сервер вернул неожиданный ответ. Попробуйте обновить страницу.',password:'Пароль не подошёл.',not_configured:'Владелец ещё не установил пароль.',setup:'Ссылка уже использована или устарела.',rate:'Много попыток. Попробуйте через 15 минут.',input:'Пароль должен содержать от 16 до 128 символов.'};
-  $('signError').textContent=messages[e.message]||'Не удалось подключиться. Попробуйте ещё раз.';$('signError').hidden=false;
- }finally{$('password').value='';$('submitSign').disabled=false;}
+  const messages={network:'Не удалось связаться с GitHub API. Проверьте соединение.',timeout:'GitHub не ответил вовремя.',server_response:'GitHub вернул неожиданный ответ.',password:'Пароль не подошёл.',token:'Ключ GitHub недействителен или истёк.',permission:'GitHub отказал в доступе. Проверьте права ключа и репозиторий.',not_configured:'Владелец ещё не настроил доступ.',already_setup:'Доступ уже настроен. Закройте окно и войдите с паролем.',rate:'GitHub ограничил число запросов. Попробуйте позже.',input:'Придумайте стойкий пароль от 20 символов или сгенерируйте его.',key_format:'Нужен fine-grained ключ GitHub (начинается с github_pat_).',conflict:'Файл уже изменился. Обновите страницу.',format:'Файл настроек повреждён.'};
+  $('signError').textContent=messages[e.message]||'Не удалось выполнить вход.';$('signError').hidden=false;
+ }finally{$('password').value='';$('githubKey').value='';$('submitSign').disabled=false;}
 };
 async function endSession(){
- const savedToken=session;session='';canEdit=false;resetBoard(blank());
- if(savedToken)apiCall('/logout','POST',undefined,savedToken).catch(()=>{});
- try{const fresh=await loadPublished();if(!canEdit)resetBoard(fresh);}catch{say('Не удалось загрузить опубликованную схему.');}
+ session='';publishedSha=null;canEdit=false;
+ render();try{const fresh=await loadPublished();if(!canEdit)resetBoard(fresh);}catch{say('Не удалось обновить опубликованную схему.');}
 }
-$('logoutButton').onclick=endSession;
+$('logoutButton').onclick=()=>{if(!saving)endSession();};
 $('publishButton').onclick=async()=>{
  if(!canEdit||saving)return;
+ if(!publishedSha){say('Войдите заново, чтобы сохранить общую схему. Черновик остался в браузере.');return;}
  if(!confirm(data.nodes.length?'Сохранить общую схему? Её увидит любой, у кого есть ссылка.':'Сохранить пустую доску вместо текущей общей схемы?'))return;
- const draft=JSON.parse(snapshot());
- saving=true;render();
+ const draft=valid(JSON.parse(snapshot()));saving=true;render();
  try{
-  if(publishedRev===null){say('Войдите заново, чтобы увидеть последнюю общую версию. Черновик остался в браузере.');return;}
-  const revision=publishedRev;
-  const r=await apiCall('/board','PUT',{revision,diagram:draft});
-  publishedRev=r.revision;say('Схема сохранена.');
+  publishedSha=await ghPut('board.json',draft,publishedSha,session,'Сохранить схему');
+  say('Схема сохранена. Общая ссылка обновится через несколько минут.');
  }catch(e){
-  if(e.http===401){await endSession();say('Время входа вышло. Черновик сохранён, войдите снова.');}
-  else if(e.http===409){
-   publishedRev=null;say('Другой редактор изменил общую схему. Черновик сохранён. Выйдите и войдите, чтобы сначала увидеть новую версию.');
-  }else if(e.http===400)say('Схема не прошла проверку. Сохраните копию и проверьте блоки.');
-  else {
-   // The server might have committed successfully before the browser lost the response.
-   try{const live=await apiCall('/board','GET',undefined,'');if(sameDiagram(live.diagram,draft)){publishedRev=live.revision;say('Схема сохранена.');return;}}catch{}
-   say('Не удалось подтвердить сохранение. Черновик остался в этом браузере.');
+  if(e.http===401){await endSession();say('Ключ GitHub недействителен. Черновик сохранён.');}
+  else if(e.http===409||e.http===422){publishedSha=null;say('Другой редактор изменил схему. Сохраните копию черновика и войдите снова.');}
+  else{
+   try{const live=await ghGet('board.json',session);if(sameDiagram(live.value,draft)){publishedSha=live.sha;say('Схема сохранена.');return;}}catch{}
+   say(e.http===403?'GitHub отказал в записи. Проверьте права ключа.':'Не удалось подтвердить сохранение. Черновик остался в браузере.');
   }
  }finally{saving=false;render();}
 };
 new ResizeObserver(size).observe(view);
 render();if(data.nodes.length)fit();
 if(shared){
- const opening=!!setupToken;
- loadPublished().then(fresh=>{if(!canEdit)resetBoard(fresh);}).catch(()=>{if(!canEdit)say('Не удалось загрузить опубликованную схему.');});
- if(opening)showSign();
+ loadPublished().then(fresh=>{if(!canEdit)resetBoard(fresh);}).catch(()=>{if(!canEdit)say('Не удалось загрузить опубликованную схему с GitHub Pages.');});
+ loadAuth().catch(()=>{});
 }
