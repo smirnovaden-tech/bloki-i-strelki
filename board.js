@@ -399,18 +399,18 @@ async function endSession(){
 $('logoutButton').onclick=()=>{if(!saving)endSession();};
 $('publishButton').onclick=async()=>{
  if(!canEdit||saving)return;
- if(!publishedSha){say('Войдите заново перед публикацией. Черновик сохранён.');return;}
- if(!confirm(data.nodes.length?'Опубликовать схему? Её увидит любой, у кого есть ссылка.':'Опубликовать пустую доску вместо текущей схемы?'))return;
+ if(!publishedSha){say('Войдите заново, чтобы сохранить общую схему. Черновик остался в браузере.');return;}
+ if(!confirm(data.nodes.length?'Сохранить общую схему? Её увидит любой, у кого есть ссылка.':'Сохранить пустую доску вместо текущей общей схемы?'))return;
  const draft=valid(JSON.parse(snapshot()));saving=true;render();
  try{
-  publishedSha=await ghPut('board.json',draft,publishedSha,session,'Опубликовать схему');
-  say('Схема опубликована. GitHub Pages обновится после развёртывания.');
+  publishedSha=await ghPut('board.json',draft,publishedSha,session,'Сохранить схему');
+  say('Схема сохранена. Общая ссылка обновится через несколько минут.');
  }catch(e){
   if(e.http===401){await endSession();say('Ключ GitHub недействителен. Черновик сохранён.');}
   else if(e.http===409||e.http===422){publishedSha=null;say('Другой редактор изменил схему. Сохраните копию черновика и войдите снова.');}
   else{
-   try{const live=await ghGet('board.json',session);if(sameDiagram(live.value,draft)){publishedSha=live.sha;say('Схема опубликована.');return;}}catch{}
-   say(e.http===403?'GitHub отказал в записи. Проверьте права ключа.':'Не удалось подтвердить публикацию. Черновик остался в браузере.');
+   try{const live=await ghGet('board.json',session);if(sameDiagram(live.value,draft)){publishedSha=live.sha;say('Схема сохранена.');return;}}catch{}
+   say(e.http===403?'GitHub отказал в записи. Проверьте права ключа.':'Не удалось подтвердить сохранение. Черновик остался в браузере.');
   }
  }finally{saving=false;render();}
 };
