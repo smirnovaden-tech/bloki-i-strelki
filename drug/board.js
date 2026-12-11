@@ -358,7 +358,7 @@ function showSign(){
  if(!$('signing').open)$('signing').showModal();$('password').focus();
 }
 $('loginButton').onclick=async()=>{
- if(authConfig===undefined){try{await loadAuth();}catch{say('Не удалось загрузить настройки входа с GitHub Pages.');return;}}
+ if(authConfig===undefined){try{await loadAuth();}catch{say('Не удалось загрузить настройки входа из GitHub.');return;}}
  showSign();
 };
 $('cancelSign').onclick=()=>$('signing').close();
@@ -390,7 +390,7 @@ $('signForm').onsubmit=async e=>{
   const draft=readDraft(),live=valid(fresh.value);
   const restore=draft&&!sameDiagram(draft,live)&&confirm('В этом браузере есть сохранённый черновик. Продолжить работу с ним? Отмена — открыть опубликованную схему.');
   $('signing').close();resetBoard(restore?draft:live);
-  say('Правки сохраняются в браузере. Для общего просмотра нажмите «Опубликовать».');
+  say('Правки сохраняются в браузере. Для общего просмотра нажмите «Сохранить».');
  }catch(e){
   const messages={network:'Не удалось связаться с GitHub API. Проверьте соединение.',timeout:'GitHub не ответил вовремя.',server_response:'GitHub вернул неожиданный ответ.',password:'Пароль не подошёл.',token:'Ключ GitHub недействителен или истёк.',permission:'GitHub отказал в доступе. Проверьте права ключа и репозиторий.',not_configured:'Владелец ещё не настроил доступ.',already_setup:'Доступ уже настроен. Закройте окно и войдите с паролем.',rate:'GitHub ограничил число запросов. Попробуйте позже.',input:'Придумайте стойкий пароль от 20 символов или сгенерируйте его.',key_format:'Нужен fine-grained ключ GitHub (начинается с github_pat_).',conflict:'Файл уже изменился. Обновите страницу.',format:'Файл настроек повреждён.'};
   $('signError').textContent=messages[e.message]||'Не удалось выполнить вход.';$('signError').hidden=false;
@@ -408,7 +408,7 @@ $('publishButton').onclick=async()=>{
  const draft=valid(JSON.parse(snapshot()));saving=true;render();
  try{
   publishedSha=await ghPut('board.json',draft,publishedSha,session,'Сохранить схему');
-  say('Схема сохранена. Общая ссылка обновится через несколько минут.');
+  say('Схема сохранена. Другие увидят обновление по этой ссылке.');
  }catch(e){
   if(e.http===401){await endSession();say('Ключ GitHub недействителен. Черновик сохранён.');}
   else if(e.http===409||e.http===422){publishedSha=null;say('Другой редактор изменил схему. Сохраните копию черновика и войдите снова.');}
@@ -421,6 +421,6 @@ $('publishButton').onclick=async()=>{
 new ResizeObserver(size).observe(view);
 render();if(data.nodes.length)fit();
 if(shared){
- loadPublished().then(fresh=>{if(!canEdit)resetBoard(fresh);}).catch(()=>{if(!canEdit)say('Не удалось загрузить опубликованную схему с GitHub Pages.');});
+ loadPublished().then(fresh=>{if(!canEdit)resetBoard(fresh);}).catch(()=>{if(!canEdit)say('Не удалось загрузить опубликованную схему из GitHub.');});
  loadAuth().catch(()=>{});
 }
