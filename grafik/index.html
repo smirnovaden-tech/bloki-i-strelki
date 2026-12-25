@@ -65,14 +65,22 @@ dialog{border:none;border-radius:24px;padding:0;max-width:440px;width:calc(100% 
  .date{height:31px}.date span{font-size:10px}.date strong{font-size:17px}.day .time{font-size:14px}.day .detail{font-size:11px;margin-top:0}.day .hours{font-size:12px;padding:3px 6px}
  .sample-footer{min-height:20px;padding-top:3px;font-size:11px}.clear-sample{font-size:12px}
 }
+
+/* The adjacent week moves into view with the current one during a swipe. */
+#scheduleScreen{position:relative;overflow:hidden;touch-action:pan-y pinch-zoom}
+.week-track{display:flex;flex-direction:column;flex:1;min-width:0;width:100%;position:relative}
+.week-track.swipe-preview{position:absolute;inset:0 0 0 0;pointer-events:none;z-index:1;user-select:none;visibility:hidden}
+#scheduleScreen.swiping .week-track{will-change:transform;user-select:none;-webkit-user-select:none}
+#scheduleScreen.swiping .swipe-preview{visibility:visible}
+@media(max-width:700px){.week-track.swipe-preview{bottom:10px}}
 </style></head>
 <body><main class="shell">
 <header class="header"><div class="brand"><div class="brandmark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h4m-4 3h7"/></svg></div><div><h1 class="title">Мой график</h1><div class="subtitle">Смены и выплаты</div></div></div><span class="badge">Личный график</span></header>
-<div class="main-grid"><div class="left" id="scheduleScreen">
+<div class="main-grid"><div class="left" id="scheduleScreen"><div class="week-track" id="weekTrack">
 <section class="week-card" id="weekCard" aria-label="Неделя"><div class="week-switch"><button class="nav-btn" id="prev" aria-label="Предыдущая неделя"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg></button><div class="week-center"><div class="week-label" id="weekLabel"></div><div class="week-range" id="weekRange"></div><button class="week-link" id="returnWeek">К текущей неделе</button></div><button class="nav-btn" id="next" aria-label="Следующая неделя"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg></button></div>
 <div class="stats"><div class="stat"><div class="stat-val" id="totalHours">0 <small>ч</small></div><div class="stat-label">Часов за неделю</div></div><div class="stat"><div class="stat-val" id="totalShifts">0</div><div class="stat-label">Рабочих смен</div></div></div></section>
 <section class="shifts"><div class="section-title"><h2>График работы</h2><span class="hint"><span class="tap-hint">Нажми на день</span><span class="swipe-hint">Свайп для недель</span></span></div><div class="days" id="days"></div></section>
-<div class="sample-footer"><span id="sampleStatus">Показаны примерные смены</span><button class="clear-sample" id="clearSample">Убрать пример</button></div></div>
+<div class="sample-footer"><span id="sampleStatus">Показаны примерные смены</span><button class="clear-sample" id="clearSample">Убрать пример</button></div></div></div>
 <div class="right"><section class="pay-section" id="payments"><div class="pay-title"><h2>Сколько получу?</h2><span>Предварительно</span></div><div class="pay-cards" id="payCards"></div>
 <label class="rate-label" for="rate">Ставка за 12-часовую смену</label><div class="rate-input"><input id="rate" type="number" inputmode="decimal" min="0" max="1000000" step="0.01" placeholder="Введите ставку"><span>₽ / смена</span></div>
 
@@ -110,30 +118,86 @@ function totalsInPeriod(p){let a=key(p.start),b=key(p.end),count=0,minutes=0;for
 function rateValid(){let raw=$('rate').value.trim(),r=Number(raw);return raw!==''&&Number.isFinite(r)&&r>=0&&r<=1000000}
 const pencil='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m14 5 5 5M5 19l4-1L20 7a2 2 0 0 0-3-3L6 15l-1 4Z"/></svg>';
 const plus='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>';
-function refreshCalendar(){const now=new Date(),fresh=date(now.getFullYear(),now.getMonth(),now.getDate());if(key(fresh)===key(today))return false;let follow=key(week)===key(current);today=fresh;current=monday(today);upcoming=add(current,7);if(follow)week=current;return true} function render(){refreshCalendar();let wk=key(week);$('weekCard').classList.toggle('current-week',wk===key(current));$('weekLabel').textContent=wk===key(upcoming)?'Следующая неделя':wk===key(current)?'Текущая неделя':'Выбранная неделя';$('weekRange').textContent=rangeText(week,add(week,6));$('returnWeek').classList.toggle('hidden',wk===key(current));let sum=0,count=0,hasSample=false;const container=$('days');container.replaceChildren();for(let i=0;i<7;i++){const day=add(week,i),k=key(day),s=data.shifts[k],n=shiftMinutes(s),work=s&&Number.isFinite(n);if(work){sum+=n;count++;if(s.sample)hasSample=true}let btn=document.createElement('button');btn.className='day'+(work?'':' rest')+(k===key(today)?' today':'');btn.type='button';btn.dataset.date=k;btn.setAttribute('aria-label',fullDays[day.getDay()]+' '+day.getDate()+' '+months[day.getMonth()]+', '+(work?s.start+' – '+s.end:'выходной')+', изменить');btn.innerHTML='<span class="date"><span>'+daysOfWeek[day.getDay()]+'</span><strong>'+day.getDate()+'</strong></span><span><span class="time">'+(work?s.start+' – '+s.end:'Выходной')+'</span><div class="detail">'+(work?(s.sample?'Пример смены':mins(s.end)<mins(s.start)?'До следующего дня':'Рабочий день'):'Добавить смену')+'</div></span><span class="hours">'+(work?fmtHours(n/60)+' ч':'')+'</span><span class="edit-icon">'+(work?pencil:plus)+'</span>';btn.onclick=()=>openEdit(k);container.appendChild(btn)}$('totalHours').innerHTML=fmtHours(sum/60)+' <small>ч</small>';$('totalShifts').textContent=count;$('sampleStatus').textContent=hasSample?'Показаны примерные смены':'График можно менять в любой день';$('clearSample').classList.toggle('hidden',!Object.values(data.shifts).some(s=>s.sample));renderPay()}
+function refreshCalendar(){const now=new Date(),fresh=date(now.getFullYear(),now.getMonth(),now.getDate());if(key(fresh)===key(today))return false;let follow=key(week)===key(current);today=fresh;current=monday(today);upcoming=add(current,7);if(follow)week=current;return true} function paintSchedule(panel,w,interactive=true){const q=id=>panel.querySelector('#'+id);let wk=key(w);q('weekCard').classList.toggle('current-week',wk===key(current));q('weekLabel').textContent=wk===key(upcoming)?'Следующая неделя':wk===key(current)?'Текущая неделя':'Выбранная неделя';q('weekRange').textContent=rangeText(w,add(w,6));q('returnWeek').classList.toggle('hidden',wk===key(current));let sum=0,count=0,hasSample=false;const container=q('days');container.replaceChildren();for(let i=0;i<7;i++){const day=add(w,i),k=key(day),s=data.shifts[k],n=shiftMinutes(s),work=s&&Number.isFinite(n);if(work){sum+=n;count++;if(s.sample)hasSample=true}let btn=document.createElement('button');btn.className='day'+(work?'':' rest')+(k===key(today)?' today':'');btn.type='button';btn.dataset.date=k;btn.setAttribute('aria-label',fullDays[day.getDay()]+' '+day.getDate()+' '+months[day.getMonth()]+', '+(work?s.start+' – '+s.end:'выходной')+', изменить');btn.innerHTML='<span class="date"><span>'+daysOfWeek[day.getDay()]+'</span><strong>'+day.getDate()+'</strong></span><span><span class="time">'+(work?s.start+' – '+s.end:'Выходной')+'</span><div class="detail">'+(work?(s.sample?'Пример смены':mins(s.end)<mins(s.start)?'До следующего дня':'Рабочий день'):'Добавить смену')+'</div></span><span class="hours">'+(work?fmtHours(n/60)+' ч':'')+'</span><span class="edit-icon">'+(work?pencil:plus)+'</span>';if(interactive)btn.onclick=()=>openEdit(k);container.appendChild(btn)}q('totalHours').innerHTML=fmtHours(sum/60)+' <small>ч</small>';q('totalShifts').textContent=count;q('sampleStatus').textContent=hasSample?'Показаны примерные смены':'График можно менять в любой день';q('clearSample').classList.toggle('hidden',!Object.values(data.shifts).some(s=>s.sample));}
+function render(){refreshCalendar();paintSchedule($('weekTrack'),week);renderPay()}
 function renderPay(){let rate=Number($('rate').value),boxes=$('payCards');boxes.replaceChildren();periodsForDate(today).forEach((p,i)=>{let t=totalsInPeriod(p),show=rateValid();const item=document.createElement('article');let dueToday=key(p.payDate)===key(today);item.className='pay'+(i?' alt':'')+(dueToday?' today-pay':'');item.innerHTML='<div class="pay-badge'+(dueToday?' today':'')+'">'+(dueToday?'Сегодня':i?'Прогноз':'Ближайшая выплата')+'</div><div class="pay-header"><div class="pay-icon"><strong>'+p.payDate.getDate()+'</strong></div><div><div class="pay-date">'+p.payDate.getDate()+' '+months[p.payDate.getMonth()]+'</div><div class="pay-period">'+rangeText(p.start,p.end)+'</div></div></div><div class="money'+(show?'':' pending')+'">'+(show?fmtMoney(payAmount(rate,t.minutes)):'— ₽')+'</div><div class="pay-note">'+(show?shiftLabel(t.count)+' · '+fmtHours(t.minutes/60)+' ч':'Укажите ставку')+'</div>';boxes.appendChild(item)})}
 function openEdit(k){editingDate=k;const d=parse(k),s=data.shifts[k];$('editTitle').textContent=fullDays[d.getDay()]+', '+d.getDate()+' '+months[d.getMonth()];$('start').value=s?.start||'09:00';$('end').value=s?.end||'21:00';setWork(!!s);$('shiftDialog').showModal()}
 function setWork(work){isWork=work;$('workDay').classList.toggle('on',work);$('restDay').classList.toggle('on',!work);$('workDay').setAttribute('aria-pressed',String(work));$('restDay').setAttribute('aria-pressed',String(!work));$('shiftFields').classList.toggle('hidden',!work);['start','end'].forEach(id=>$(id).disabled=!work);updateDuration()}
 function temporaryShift(){return {start:$('start').value,end:$('end').value}}
 function updateDuration(){let n=shiftMinutes(temporaryShift()),ok=Number.isFinite(n);$('duration').textContent=ok?'Длительность смены: '+fmtHours(n/60)+' ч'+(mins($('end').value)<mins($('start').value)?' · до следующего дня':''):'Проверь время начала и конца';$('duration').classList.toggle('error',!ok);$('saveShift').disabled=isWork&&!ok}
 $('workDay').onclick=()=>setWork(true);$('restDay').onclick=()=>setWork(false);['start','end'].forEach(id=>$(id).addEventListener('input',updateDuration));$('close').onclick=$('cancel').onclick=()=>$('shiftDialog').close();$('shiftForm').onsubmit=e=>{e.preventDefault();if(!editingDate)return;if(isWork){let s=temporaryShift();if(!Number.isFinite(shiftMinutes(s)))return;data.shifts[editingDate]=s}else delete data.shifts[editingDate];persist();$('shiftDialog').close();render()};
-function changeWeek(direction){week=add(week,7*direction);render()}
+function changeWeek(direction){if(settling)return;week=add(week,7*direction);render()}
 $('prev').onclick=()=>changeWeek(-1);$('next').onclick=()=>changeWeek(1);
 function swipeDirection(dx,dy){return Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.45?(dx<0?1:-1):0}
-const scheduleScreen=$('scheduleScreen');
-let gestureStart=null,lastGesture=0;
-scheduleScreen.addEventListener('touchstart',e=>{
- if(e.touches.length!==1){gestureStart=null;return}
- const t=e.touches[0];gestureStart={id:t.identifier,x:t.clientX,y:t.clientY};
-},{passive:true});
-scheduleScreen.addEventListener('touchcancel',()=>{gestureStart=null},{passive:true});
-scheduleScreen.addEventListener('touchend',e=>{
- if(!gestureStart)return;const start=gestureStart;gestureStart=null;
- const t=Array.from(e.changedTouches).find(x=>x.identifier===start.id);if(!t)return;
- const direction=swipeDirection(t.clientX-start.x,t.clientY-start.y);if(!direction)return;
- lastGesture=Date.now();changeWeek(direction);
-},{passive:true});
-scheduleScreen.addEventListener('click',e=>{if(Date.now()-lastGesture<350){e.preventDefault();e.stopImmediatePropagation()}},true);
+const scheduleScreen=$('scheduleScreen'),weekTrack=$('weekTrack');
+let gestureStart=null,lastGesture=0,preview=null,previewDir=0,settling=false,dragOffset=0,settleTimer=0;
+function dragTo(delta){
+ const width=scheduleScreen.clientWidth;if(!width)return;
+ const x=Math.max(-width,Math.min(width,delta));const direction=x===0?(previewDir||1):(x<0?1:-1);
+ if(!preview||previewDir!==direction){
+  if(preview)preview.remove();
+  preview=weekTrack.cloneNode(true);preview.classList.add('swipe-preview');preview.setAttribute('aria-hidden','true');preview.inert=true;
+  paintSchedule(preview,add(week,7*direction),false);
+  preview.querySelectorAll('[id]').forEach(el=>el.removeAttribute('id'));preview.removeAttribute('id');
+  scheduleScreen.appendChild(preview);previewDir=direction;
+ }
+ scheduleScreen.classList.add('swiping');
+ weekTrack.style.transition='none';preview.style.transition='none';
+ weekTrack.style.transform='translate3d('+x+'px,0,0)';preview.style.transform='translate3d('+(x+direction*width)+'px,0,0)';
+ dragOffset=x;
+}
+function finishDrag(commit){
+ if(!preview){gestureStart=null;return}
+ settling=true;lastGesture=Date.now();const direction=previewDir,width=scheduleScreen.clientWidth;
+ const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches,ms=reduce?0:220;
+ let done=false;
+ const finish=()=>{
+  if(done)return;done=true;clearTimeout(settleTimer);weekTrack.removeEventListener('transitionend',onEnd);
+  weekTrack.style.transition='none';
+  if(commit){week=add(week,7*direction);render()}
+  weekTrack.style.transform='';preview?.remove();preview=null;previewDir=0;dragOffset=0;settling=false;
+  scheduleScreen.classList.remove('swiping');lastGesture=Date.now();
+ };
+ const onEnd=e=>{if(e.target===weekTrack&&e.propertyName==='transform')finish()};
+ if(!ms){finish();return}
+ weekTrack.addEventListener('transitionend',onEnd);
+ // Commit the drag position before starting the settle animation.
+ weekTrack.getBoundingClientRect();
+ weekTrack.style.transition='transform '+ms+'ms cubic-bezier(.22,.7,.25,1)';preview.style.transition=weekTrack.style.transition;
+ // Start from the last position that actually followed the user's finger.
+ weekTrack.style.transform='translate3d('+(commit?-direction*width:0)+'px,0,0)';
+ preview.style.transform='translate3d('+(commit?0:direction*width)+'px,0,0)';
+ settleTimer=setTimeout(finish,ms+90);
+}
+scheduleScreen.addEventListener('pointerdown',e=>{
+ if(settling||e.isPrimary===false||e.button!==0)return;
+ if(e.pointerType==='mouse'&&!matchMedia('(max-width:700px)').matches)return;
+ gestureStart={id:e.pointerId,x:e.clientX,y:e.clientY,horizontal:false};
+});
+scheduleScreen.addEventListener('pointermove',e=>{
+ const g=gestureStart;if(!g||g.id!==e.pointerId||settling)return;
+ const dx=e.clientX-g.x,dy=e.clientY-g.y;
+ if(!g.horizontal){
+  if(Math.abs(dy)>10&&Math.abs(dy)>=Math.abs(dx)){gestureStart=null;return}
+  if(Math.abs(dx)<9||Math.abs(dx)<Math.abs(dy)*1.25)return;
+  g.horizontal=true;try{scheduleScreen.setPointerCapture(e.pointerId)}catch{}
+ }
+ if(e.cancelable)e.preventDefault();dragTo(dx);
+},{passive:false});
+scheduleScreen.addEventListener('pointerup',e=>{
+ const g=gestureStart;if(!g||g.id!==e.pointerId)return;gestureStart=null;
+ const dx=e.clientX-g.x,dy=e.clientY-g.y;let dir=swipeDirection(dx,dy);
+ if(!g.horizontal&&!dir)return;
+ dragTo(dx);if(g.horizontal||dir)lastGesture=Date.now();
+ finishDrag(!!dir&&dir===previewDir);
+});
+scheduleScreen.addEventListener('pointercancel',e=>{
+ if(!gestureStart||gestureStart.id!==e.pointerId)return;gestureStart=null;if(preview)finishDrag(false)
+});
+scheduleScreen.addEventListener('lostpointercapture',e=>{
+ if(gestureStart?.id===e.pointerId&&!settling){gestureStart=null;if(preview)finishDrag(false)}
+});
+scheduleScreen.addEventListener('click',e=>{if(settling||Date.now()-lastGesture<350){e.preventDefault();e.stopImmediatePropagation()}},true);
 function measureSchedule(){const top=scheduleScreen.getBoundingClientRect().top+window.scrollY;document.documentElement.style.setProperty('--schedule-top',Math.max(0,Math.round(top))+'px')}
 window.addEventListener('resize',measureSchedule,{passive:true});if(window.ResizeObserver)new ResizeObserver(measureSchedule).observe(document.querySelector('.header'));
 requestAnimationFrame(measureSchedule);$('returnWeek').onclick=()=>{refreshCalendar();week=current;render()};
