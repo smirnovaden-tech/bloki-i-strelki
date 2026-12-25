@@ -67,7 +67,7 @@ dialog{border:none;border-radius:24px;padding:0;max-width:440px;width:calc(100% 
 }
 
 /* Only the top week summary slides; the weekday rows remain fixed. */
-#scheduleScreen{position:relative;touch-action:pan-y pinch-zoom}
+#scheduleScreen{position:relative;touch-action:pan-y pinch-zoom;overscroll-behavior-x:contain}
 .week-track{display:flex;flex-direction:column;flex:1;min-width:0;width:100%;position:relative}
 .week-carousel{position:relative;overflow:hidden;flex-shrink:0;min-width:0;width:100%}
 .week-carousel .week-card{width:100%;position:relative}
@@ -135,6 +135,7 @@ $('prev').onclick=()=>changeWeek(-1);$('next').onclick=()=>changeWeek(1);
 function swipeDirection(dx,dy){return Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.45?(dx<0?1:-1):0}
 const scheduleScreen=$('scheduleScreen'),weekCarousel=$('weekCarousel'),weekCard=$('weekCard');
 let gestureStart=null,lastGesture=0,preview=null,previewDir=0,settling=false,dragOffset=0,settleTimer=0;
+let touchStart=null,lastTouchAt=0;
 function dragTo(delta){
  const width=weekCarousel.clientWidth;if(!width)return;
  const x=Math.max(-width,Math.min(width,delta));const direction=x===0?(previewDir||1):(x<0?1:-1);
@@ -174,8 +175,8 @@ function finishDrag(commit){
  settleTimer=setTimeout(finish,ms+90);
 }
 scheduleScreen.addEventListener('pointerdown',e=>{
- if(settling||e.isPrimary===false||e.button!==0)return;
- if(e.pointerType==='mouse'&&!matchMedia('(max-width:700px)').matches)return;
+ if(settling||e.isPrimary===false||e.button!==0||e.pointerType!=='mouse'||Date.now()-lastTouchAt<650)return;
+ if(!matchMedia('(max-width:700px)').matches)return;
  gestureStart={id:e.pointerId,x:e.clientX,y:e.clientY,horizontal:false};
 });
 scheduleScreen.addEventListener('pointermove',e=>{
@@ -201,6 +202,40 @@ scheduleScreen.addEventListener('pointercancel',e=>{
 scheduleScreen.addEventListener('lostpointercapture',e=>{
  if(gestureStart?.id===e.pointerId&&!settling){gestureStart=null;if(preview)finishDrag(false)}
 });
+// Native touch events for iOS/Android; mouse input remains separate.
+function touchIntent(dx,dy){return Math.abs(dx)>=8&&Math.abs(dx)>=Math.abs(dy)*0.9}
+function touchCommit(dx){return Math.abs(dx)>=34}
+scheduleScreen.addEventListener('touchstart',e=>{
+ lastTouchAt=Date.now();
+ if(settling||e.touches.length!==1){touchStart=null;return}
+ const t=e.touches[0];touchStart={id:t.identifier,x:t.clientX,y:t.clientY,dx:0,dy:0,horizontal:false};
+},{passive:true});
+scheduleScreen.addEventListener('touchmove',e=>{
+ const g=touchStart;if(!g||settling)return;
+ const t=Array.from(e.touches).find(x=>x.identifier===g.id);if(!t)return;
+ const dx=t.clientX-g.x,dy=t.clientY-g.y;g.dx=dx;g.dy=dy;
+ if(!g.horizontal){
+  if(Math.abs(dy)>18&&Math.abs(dy)>Math.abs(dx)*1.35){touchStart=null;return}
+  if(!touchIntent(dx,dy))return;
+  g.horizontal=true;
+ }
+ // Once horizontal intent is locked, subsequent diagonal motion must not cancel the swipe.
+ if(e.cancelable)e.preventDefault();
+ dragTo(dx);
+},{passive:false});
+function releaseTouch(e,cancelled=false){
+ const g=touchStart;if(!g)return;
+ const t=Array.from(e.changedTouches||[]).find(x=>x.identifier===g.id);
+ if(!t&&!cancelled&&e.touches?.length)return;
+ touchStart=null;lastTouchAt=Date.now();
+ const dx=t&&!cancelled?t.clientX-g.x:g.dx,dy=t&&!cancelled?t.clientY-g.y:g.dy;
+ if(!g.horizontal&&!(touchIntent(dx,dy)&&touchCommit(dx)))return;
+ if(e.cancelable)e.preventDefault();
+ lastGesture=Date.now();
+ dragTo(dx);finishDrag(touchCommit(dx));
+}
+window.addEventListener('touchend',e=>releaseTouch(e,false),{passive:false,capture:true});
+window.addEventListener('touchcancel',e=>releaseTouch(e,true),{passive:false,capture:true});
 scheduleScreen.addEventListener('click',e=>{if(settling||Date.now()-lastGesture<350){e.preventDefault();e.stopImmediatePropagation()}},true);
 function measureSchedule(){const top=scheduleScreen.getBoundingClientRect().top+window.scrollY;document.documentElement.style.setProperty('--schedule-top',Math.max(0,Math.round(top))+'px')}
 window.addEventListener('resize',measureSchedule,{passive:true});if(window.ResizeObserver)new ResizeObserver(measureSchedule).observe(document.querySelector('.header'));
