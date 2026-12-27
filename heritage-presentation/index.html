@@ -4320,6 +4320,7 @@ function wirePath(d,pending) {
 }
 function wireLabel(v) { const n=wireNode(v);return n?n.t+" ("+n.id+")":"Свободный конец"; }
 function addHit(key,path) {
+ if(!editing)return;
  const hit=document.createElementNS(NS,"path");
  hit.setAttribute("class","wire-hit");hit.setAttribute("d",path.getAttribute("d"));
  hit.dataset.wire=key;hit.setAttribute("aria-label","Связь: "+wireLabel(wireInfo(key).from)+" → "+wireLabel(wireInfo(key).to));
@@ -4439,6 +4440,7 @@ function applyWireChange(key,patch){
  saveWires();drawEdges();selectWirePanel();return true;
 }
 function chooseWire(key) {
+ if(!editing)return;
  edgeSelection=key;resetBranchFocus();selectWirePanel();drawEdges();
 }
 function selectWirePanel() {
