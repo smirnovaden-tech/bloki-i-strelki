@@ -3025,7 +3025,18 @@ function renderPublishedComparison() {
     $("#comparison .table-scroll").scrollTop = scrollTop;
   } catch (e) { $("#comparisonBody").replaceChildren(el("p", "warn-note", e.message || String(e))); }
 }
-$("#compareBtn").addEventListener("click", () => {
+$("#compareBtn").addEventListener("click", async () => {
+  if (typeof PUBLIC_MODE !== "undefined" && PUBLIC_MODE && !publishedPair?.previous) {
+    const dialog = $("#comparison"), button = $("#compareBtn");
+    if (button.disabled) return;
+    button.disabled = true;
+    $("#comparisonBody").replaceChildren(el("p", "hint", "Загружаю предыдущий реестр и сравниваю изменения…"));
+    if (!dialog.open) dialog.show();
+    keepComparisonInView();
+    try { await loadPublicComparison(); await new Promise(resolve=>setTimeout(resolve,30)); }
+    catch (e) { $("#comparisonBody").replaceChildren(el("p", "warn-note", e.message || String(e))); return; }
+    finally { button.disabled = false; }
+  }
   if (!publishedPair?.previous) return;
   renderPublishedComparison();
   N.forEach(n => refreshNode(n.id));
@@ -3332,8 +3343,9 @@ function sharedInfo() {
 }
 function paintSharedBtns() {
   const pub = $("#pubBtn"), sh = $("#sharedBtn"); if (!pub || !sh) return;
-  $("#compareBtn").hidden = !publishedPair?.previous;
-  if (!publishedPair?.previous && $("#comparison").open) $("#comparison").close();
+  const publicCompare = typeof PUBLIC_MODE !== "undefined" && PUBLIC_MODE;
+  $("#compareBtn").hidden = publicCompare ? !DATA?.shared : !publishedPair?.previous;
+  if (!publicCompare && !publishedPair?.previous && $("#comparison").open) $("#comparison").close();
   pub.hidden = !REMOTE || !TOKEN;
   for (const control of document.querySelectorAll("[data-edit-only]")) control.hidden = REMOTE && !TOKEN;
   refreshResetDel();
@@ -4610,6 +4622,27 @@ async function loadAndUpdate(file,preferredSheet){
 }
 layoutReady=true;
 let publicVersion=-1,publicBusy=false,publicRegistry=null,publicLayout=null;
+async function readPublicCompressed(url){
+ const r=await fetch(url,{cache:"no-store"});if(!r.ok)throw Error("Предыдущий реестр недоступен ("+r.status+")");
+ const buf=await r.arrayBuffer(),bytes=new Uint8Array(buf);
+ const raw=bytes[0]===31&&bytes[1]===139?await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).text():new TextDecoder().decode(buf);
+ return JSON.parse(raw);
+}
+function validPublicPrevious(s){
+ if(!s||!Number.isInteger(s.n)||s.n<1||s.n>1000000||![s.ids,s.amt,s.dd,s.cessions].every(a=>Array.isArray(a)&&a.length===s.n)||!s.map||!s.sets||!s.file)throw Error("Предыдущая версия реестра повреждена");
+ return s;
+}
+async function loadPublicComparison(){
+ if(!publicRegistry)throw Error("Сначала дождитесь загрузки текущего реестра");
+ const current=publicRegistry;
+ const source=await readPublicCompressed("./previous-registry.json.gz?v="+encodeURIComponent(current.ver));
+ if(!source.target||source.target.file!==current.file||String(source.target.version)!==String(current.ver)&&source.target.at!==current.at)throw Error("Для текущей версии ещё не сохранён предыдущий реестр. Обновите редактор при следующей загрузке.");
+ const previous=validPublicPrevious(source.snapshot);
+ if(previous.file===current.file&&previous.at===current.at)throw Error("Доступна только одна версия реестра");
+ if(publicRegistry!==current)throw Error("Реестр обновился, откройте сравнение повторно");
+ publishedPair={previous,current};paintSharedBtns();
+}
+
 async function syncPublic(initial=false){
  if(publicBusy)return;publicBusy=true;
  try{
@@ -4622,7 +4655,7 @@ async function syncPublic(initial=false){
   const p=JSON.parse(raw);if(p.version!==m.version)throw Error("Данные обновляются, попробуйте чуть позже");
   if(p.ids.length!==m.layout.n||p.death.length!==m.layout.n||p.amount.length!==m.layout.n||p.cession.length!==m.layout.n)throw Error("Неверный формат реестра");
   visualEdges=m.view.edges||{overrides:{},added:{}};applySaved(m.view.cfg);renderMode(false);
-  const snapshot={v:1,ver:String(m.version),at:m.layout.at,n:m.layout.n,file:m.view.file||"Реестр воронки",sheet:"",ids:p.ids,amt:p.amount,dd:p.death,cessions:p.cession.map(i=>p.cessionNames[i]||""),map:p.map,sets:p.sets,own:m.view.own||{}};
+  const snapshot={v:1,ver:String(m.version),at:m.layout.at,n:m.layout.n,file:m.view.file||"Реестр воронки",sheet:"",ids:p.ids,amt:p.amount,dd:p.death,cessions:p.cession.map(i=>p.cessionNames[i]||""),map:p.map,sets:p.sets,own:m.view.own||{},labels:Object.fromEntries(m.layout.nodes.map(n=>[n.id,n.title]))};
   applyShared(snapshot);publicVersion=m.version;publicRegistry=snapshot;publicLayout=m.layout;
   $("#updateInfo").textContent="Данные: "+fmtWhen(snapshot.at)+" · "+nf.format(snapshot.n)+" строк";$("#modeHint").textContent="Просмотр схемы и подробностей по блокам.";
   $("#fileinfo").title=snapshot.file+" · "+nf.format(snapshot.n)+" строк · доступны 4 поля реестра";
